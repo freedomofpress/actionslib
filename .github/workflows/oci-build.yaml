@@ -194,6 +194,7 @@ jobs:
         submodules: ${{ inputs.requires-submodules && 'recursive' || 'false' }}
         fetch-depth: ${{ inputs.requires-deep-history && '0' || '1' }}
         lfs: ${{ inputs.requires-lfs }}
+        token: ${{ secrets.github-token || secrets.GITHUB_TOKEN }}
 
     - name: Checkout Ref
       uses: actions/checkout@v7
@@ -204,6 +205,7 @@ jobs:
         submodules: ${{ inputs.requires-submodules && 'recursive' || 'false' }}
         fetch-depth: ${{ inputs.requires-deep-history && '0' || '1' }}
         lfs: ${{ inputs.requires-lfs }}
+        token: ${{ secrets.github-token || secrets.GITHUB_TOKEN }}
 
     - name: Set build parameters
       id: parameters
@@ -221,7 +223,7 @@ jobs:
         TAGS: ${{ inputs.tags }}
         ADD_LATEST: ${{ inputs.add-latest-tag-on-default || '' }}
         ADD_BRANCH_TAGS: ${{ inputs.add-branch-tags || '' }}
-        GH_TOKEN: ${{ secrets.github-token }}
+        GH_TOKEN: ${{ secrets.github-token || secrets.GITHUB_TOKEN }}
       # yamllint disable rule:line-length
       run: |
         echo "containerfile=$CONTAINERFILE" >>$GITHUB_OUTPUT
