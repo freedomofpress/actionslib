@@ -1,15 +1,14 @@
 # freedomofpress/actionslib/act/trace-mitigations
 
-This action looks for Python, Rust, and JS/TS tests that are tagged with SecureDrop
-threat-model mitigation IDs (like `MITIG52` or `MITIGQW3`), and fails CI when a mitigation
-that used to have tests is left without any. It reads the source straight from git and
-never runs the tests. The output only ever mentions mitigation IDs, because the titles
-live in the [threat model](https://github.com/freedomofpress/securedrop-threat-model).
+This action finds Python, Rust, and JS/TS tests tagged with SecureDrop threat-model
+mitigation IDs (like `MITIG52` or `MITIGQW3`). It fails CI when a mitigation that used to
+have tests is left without any. It reads source from git and doesn't run the tests. Its
+output names mitigations by ID only, since their titles live in the
+[threat model](https://github.com/freedomofpress/securedrop-threat-model).
 
-See [the `action.yml` file](action.yml) for details on this action's inputs. For pull
-requests, the
-[`trace-mitigations` reusable workflow](../../.github/workflows/trace-mitigations.yaml)
-wraps this action along with a checkout.
+The inputs are described in [`action.yml`](action.yml). For pull requests, use the
+[`trace-mitigations` reusable workflow](../../.github/workflows/trace-mitigations.yaml),
+which checks out the repo and runs this action.
 
 ## Tagging Tests
 
@@ -28,11 +27,11 @@ If your repo runs pytest with `--strict-markers`, you'll need to register the ma
 
 ### Rust and JS/TS
 
-Put a `mitigates:` comment directly above the test. In Rust that's a `fn` with a `#[test]`
-attribute (or one like `#[tokio::test]`). In JS/TS it's an `it`, `test`, `describe`, or
-`suite` call, including forms like `it.each(...)`. Other comments, more tags, and Rust
-attributes can sit between the tag and the test, but a blank line or code can't. Rust
-attributes can also come before the tag.
+Put a `mitigates:` comment directly above the test. In Rust the test is a `fn` with
+`#[test]` or a similar attribute like `#[tokio::test]`. In JS/TS it's an `it`, `test`,
+`describe`, or `suite` call, including forms like `it.each(...)`. Comments, other tags,
+and Rust attributes can go between the tag and the test, but a blank line or code can't.
+In Rust, attributes can also go above the tag.
 
 ```rust
 // mitigates: MITIG1, MITIG2
@@ -45,8 +44,13 @@ fn test_rejects_unknown_fields() {}
 it("rejects unknown fields", () => {});
 ```
 
-The scan reads these files line by line, so a tag on a `describe` counts as one test, and
-isn't passed to the tests inside it. It also doesn't apply to Rust `mod` blocks.
+The scan reads these files line by line, so it doesn't know where a block ends. A tag on a
+`describe` counts as one test, and a tag on a Rust `mod` counts as one test named
+`tag at line N`.
+
+If the scan doesn't recognize what's below a tag (an `#[rstest]` fn or a `mod`, for
+example), the tag is still counted as a test named `tag at line N`, and the action adds a
+warning on that line.
 
 ## Coverage
 
@@ -54,38 +58,40 @@ A tagged test doesn't count if it's skipped or expected to fail:
 
 - **Python:** the test, its class, or its module is marked `skip`, `skipif`, or `xfail`.
   Other marks, like `skip_in_prod`, are ignored.
-- **Rust:** the test has `#[ignore]`, or a `#[cfg_attr(..., ignore)]`.
+- **Rust:** the test has `#[ignore]` or `#[cfg_attr(..., ignore)]`.
 - **JS/TS:** the call is `xit`, `xtest`, or `xdescribe`, or uses `.skip`, `.todo`,
   `.fails`, `.skipIf`, or `.runIf`.
 
-That includes conditional skips, since the scan has no way to evaluate the condition.
+Conditional skips count as skipped too, since the scan has no way to evaluate the
+condition.
 
-The scan won't notice a skip that happens while the test runs, like `pytest.skip()` or
-marks passed through `pytest.param`. It also doesn't see a skip on an enclosing
-`describe`, so a tagged `it` inside `describe.skip(...)` still counts.
+The scan misses skips that happen at runtime, like `pytest.skip()` or marks passed through
+`pytest.param`. It also misses a skip on an enclosing `describe`, so a tagged `it` inside
+`describe.skip(...)` still counts.
 
 When `base` is set, the action fails if a mitigation had at least one test at base and has
-none at head (for example, because its only test was removed). If only some of a
+none at head (for example because its only test was deleted). If only some of a
 mitigation's tests were removed, it shows up in the job summary but doesn't fail the
 check. To remove a mitigation's last test on purpose, add `ID: reason` to
 `.github/mitigation-exceptions.txt` in the same pull request.
 
-A tagged file that can't be parsed at head fails the check. At base it only produces a
-warning, so it can't block the pull request that fixes it.
+At head, the check fails on a tagged file that can't be parsed, or on a `mitigates` mark
+or comment with a missing or malformed ID. At base, these are only warnings, so they can't
+block the pull request that fixes them.
 
-If `base` isn't in the checkout, the action fetches it from `origin`. That fetch doesn't
-use credentials, so it only works for public repos.
+If `base` isn't in the checkout, the action fetches it from `origin`. The fetch doesn't
+use credentials, so this only works for public repos.
 
 Without `base`, the action just scans for tags. To save the results as JSON, run the
 script directly with `--json-output` (and `--repo-name` for the links). Each ID under
 `mitigations` lists its tests with the same keys as
 [threat-modeling-ssg](https://github.com/freedomofpress/threat-modeling-ssg/)'s `TestRef`
-(`repo`, `path`, `name`, `line`, `url`). Skipped tests are left out. The scan only checks
-that IDs look right, not that they actually exist in the threat model.
+(`repo`, `path`, `name`, `line`, `url`). Skipped tests are left out. The scan checks the
+format of each ID but doesn't look it up in the threat model.
 
 ## Example Usage
 
-Check pull requests entries:
+To check pull requests and merge-queue entries:
 
 ```yaml
 on:
@@ -101,10 +107,9 @@ jobs:
     uses: freedomofpress/actionslib/.github/workflows/trace-mitigations.yaml@main
 ```
 
-If your repo's zizmor config restricts unpinned `uses:`, you'll need to allow this
-workflow.
+If your repo's zizmor config restricts unpinned `uses:`, allow this workflow there.
 
-Run the script or its tests locally:
+To run the script or its tests locally:
 
 ```sh
 python3 act/trace-mitigations/trace_mitigations.py --path ../securedrop --base origin/develop

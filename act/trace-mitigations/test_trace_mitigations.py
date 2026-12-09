@@ -81,6 +81,12 @@ class TestPython(unittest.TestCase):
             @mark.mitigates("MITIG4")
             def test_bare_mark_is_ignored():
                 pass
+
+            @pytest.mark.mitigates
+            @pytest.mark.mitigates()
+            @pytest.mark.mitigates("MITG5", SOME_ID, "MITIG6")
+            def test_bad_marks():
+                pass
             """
         )
         self.assertEqual(
@@ -90,6 +96,17 @@ class TestPython(unittest.TestCase):
                 ("MITIGQW12", "test_x", 5, None),
                 ("MITIG2", "test_x", 5, None),
                 ("MITIG3", "test_async", 9, None),
+                ("MITIG6", "test_bad_marks", 19, None),
+            ],
+        )
+        self.assertEqual(
+            [(p.line, p.message) for p in result.errors],
+            [
+                (3, "not a mitigation ID (like MITIG1) in this mitigates mark: 'not-an-id'"),
+                (16, "this mitigates mark has no mitigation IDs"),
+                (17, "this mitigates mark has no mitigation IDs"),
+                (18, "not a mitigation ID (like MITIG1) in this mitigates mark: 'MITG5'"),
+                (18, "not a mitigation ID (like MITIG1) in this mitigates mark: SOME_ID"),
             ],
         )
 
@@ -185,13 +202,21 @@ class TestPython(unittest.TestCase):
         )
 
 
-def scan_comments(path: str, source: str) -> list[tuple[str, str, int, str | None]]:
-    return found(tm.scan_comment_tags(path, textwrap.dedent(source)))
+def scan_comments(
+    path: str, source: str
+) -> tuple[list[tuple[str, str, int, str | None]], list[tuple[int, str]], list[tuple[int, str]]]:
+    """Return the tagged tests, and the (line, message) of each error and warning."""
+    result = tm.scan_comment_tags(path, textwrap.dedent(source))
+    return (
+        found(result),
+        [(p.line, p.message) for p in result.errors],
+        [(p.line, p.message) for p in result.warnings],
+    )
 
 
 class TestRust(unittest.TestCase):
     def test_tags(self):
-        result = scan_comments(
+        result, problems, warnings = scan_comments(
             "proxy/src/main.rs",
             """
             #[cfg(test)]
@@ -231,6 +256,21 @@ class TestRust(unittest.TestCase):
                 // mitigates: MITIG9
                 #[test]
                 fn test_ignore_before_tag() {}
+
+                // mitigates: MITIG10
+                #[rstest]
+                fn test_not_recognized() {}
+
+                // mitigates: MITIG11
+                #[rstest]
+                #[ignore]
+                fn test_not_recognized_ignored() {}
+
+                // mitigates: MITIG12
+                mod nested {
+                    #[test]
+                    fn test_in_mod() {}
+                }
             }
             """,
         )
@@ -242,15 +282,27 @@ class TestRust(unittest.TestCase):
                 ("MITIG3", "test_unknown_fields", 8, None),
                 ("MITIG4", "test_qubesdb", 16, "ignore"),
                 ("MITIG5", "test_ignored", 21, "ignore"),
+                ("MITIG6", "tag at line 23", 23, None),
+                ("MITIG7", "tag at line 26", 26, None),
                 ("MITIG8", "test_tag_after_attribute", 33, None),
                 ("MITIG9", "test_ignore_before_tag", 38, "ignore"),
+                ("MITIG10", "tag at line 40", 40, None),
+                ("MITIG11", "tag at line 44", 44, "ignore"),
+                ("MITIG12", "tag at line 49", 49, None),
             ],
         )
+        self.assertEqual(
+            problems,
+            [(6, "not a mitigation ID (like MITIG1) in this mitigates: tag: not-an-id")],
+        )
+        self.assertEqual([line for line, _ in warnings], [23, 26, 40, 44, 49])
+        self.assertIn('no recognized test directly below this mitigates: tag', warnings[0][1])
+        self.assertIn('so it counts as "tag at line 23"', warnings[0][1])
 
 
 class TestJavaScript(unittest.TestCase):
     def test_tags(self):
-        result = scan_comments(
+        result, problems, warnings = scan_comments(
             "app/src/main/proxy.test.ts",
             """
             describe("proxy", () => {
@@ -288,6 +340,10 @@ class TestJavaScript(unittest.TestCase):
 
               // mitigates: MITIG9
               const notATest = 1;
+
+              // mitigates:
+              // mitigates: MITG10, MITIG11
+              it("has bad tags", () => {});
             });
             """,
         )
@@ -301,8 +357,18 @@ class TestJavaScript(unittest.TestCase):
                 ("MITIG5", "later", 24, "todo"),
                 ("MITIG6", "is disabled", 27, "xit"),
                 ("MITIG7", "a group", 30, None),
+                ("MITIG9", "tag at line 35", 35, None),
+                ("MITIG11", "has bad tags", 40, None),
             ],
         )
+        self.assertEqual(
+            problems,
+            [
+                (38, "this mitigates: tag has no mitigation IDs"),
+                (39, "not a mitigation ID (like MITIG1) in this mitigates: tag: MITG10"),
+            ],
+        )
+        self.assertEqual([line for line, _ in warnings], [35])
 
 
 class TestExceptions(unittest.TestCase):
@@ -463,6 +529,14 @@ class TestGit(unittest.TestCase):
         self.assertIn("| MITIG61 | 1 | 0 | **lost its last test** |", summary)
         self.assertNotIn("MITIG60 |", summary)
         self.assertNotIn("MITIG62", summary)
+
+        # A tag with no recognized test below it still counts, with a warning.
+        self.commit({"app/src/proxy.test.ts": '// mitigates: MITIG61\nconst x = 1;\n'})
+        code, stdout, summary = self.run_script("--base", base)
+        self.assertEqual(code, 0)
+        self.assertEqual(lost_ids(stdout), [])
+        self.assertIn("::warning file=app/src/proxy.test.ts,line=1", stdout)
+        self.assertIn("**Result: passed.**", summary)
 
     def test_scan_only_writes_json(self):
         commit = self.commit(

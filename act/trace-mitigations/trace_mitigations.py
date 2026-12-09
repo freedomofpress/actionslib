@@ -54,6 +54,8 @@ class Scan:
     commit: str = ""
     tests: list[TaggedTest] = dataclasses.field(default_factory=list)
     errors: list[Problem] = dataclasses.field(default_factory=list)
+    # Problems worth showing that don't block a pull request.
+    warnings: list[Problem] = dataclasses.field(default_factory=list)
 
     def covered_counts(self) -> Counter[str]:
         return Counter(t.mitigation for t in self.tests if t.covered)
@@ -74,20 +76,38 @@ def _pytest_marks(expr: ast.expr) -> Iterator[tuple[str, ast.Call | None]]:
         yield dotted.removeprefix("pytest.mark."), call
 
 
-def _read_marks(exprs: Iterable[ast.expr]) -> tuple[list[str], str | None]:
-    """Return the mitigation IDs and the excluding mark (if any) in these marks."""
+def _read_marks(
+    path: str, exprs: Iterable[ast.expr], errors: list[Problem]
+) -> tuple[list[str], str | None]:
+    """Return the mitigation IDs and the excluding mark (if any) in these marks.
+
+    A mark that can't be parsed as a mitigation ID is reported as an error.
+    """
     ids: list[str] = []
     excluded_by = None
     for expr in exprs:
         for name, call in _pytest_marks(expr):
-            if name == TAG and call is not None:
-                ids += [
-                    arg.value
-                    for arg in call.args
-                    if isinstance(arg, ast.Constant)
-                    and isinstance(arg.value, str)
-                    and ID_RE.fullmatch(arg.value)
-                ]
+            if name == TAG:
+                args = call.args if call else []
+                if not args:
+                    line = (call or expr).lineno
+                    errors.append(Problem(path, line, f"this {TAG} mark has no mitigation IDs"))
+                for arg in args:
+                    if (
+                        isinstance(arg, ast.Constant)
+                        and isinstance(arg.value, str)
+                        and ID_RE.fullmatch(arg.value)
+                    ):
+                        ids.append(arg.value)
+                    else:
+                        errors.append(
+                            Problem(
+                                path,
+                                arg.lineno,
+                                f"not a mitigation ID (like MITIG1) in this {TAG} mark: "
+                                f"{ast.unparse(arg)}",
+                            )
+                        )
             elif name in PYTEST_EXCLUDING_MARKS and excluded_by is None:
                 excluded_by = name
     return ids, excluded_by
@@ -108,17 +128,17 @@ def _walk_python(
     prefix: str,
     outer_ids: list[str],
     outer_excluded: str | None,
-    tests: list[TaggedTest],
+    result: Scan,
 ) -> None:
     # Marks on a module or class reach every test* function inside it, as they do
     # in pytest. A function's own marks apply to it whatever its name.
     for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            ids, excluded_by = _read_marks(node.decorator_list)
+            ids, excluded_by = _read_marks(path, node.decorator_list, result.errors)
             if node.name.startswith("test"):
                 ids += outer_ids
             for mitigation in dict.fromkeys(ids):
-                tests.append(
+                result.tests.append(
                     TaggedTest(
                         mitigation,
                         path,
@@ -128,14 +148,16 @@ def _walk_python(
                     )
                 )
         elif isinstance(node, ast.ClassDef):
-            ids, excluded_by = _read_marks([*node.decorator_list, *_pytestmark(node.body)])
+            ids, excluded_by = _read_marks(
+                path, [*node.decorator_list, *_pytestmark(node.body)], result.errors
+            )
             _walk_python(
                 path,
                 node.body,
                 f"{prefix}{node.name}::",
                 ids + outer_ids,
                 excluded_by or outer_excluded,
-                tests,
+                result,
             )
 
 
@@ -147,15 +169,17 @@ def scan_python(path: str, source: bytes) -> Scan:
         line = getattr(e, "lineno", None) or 1
         result.errors.append(Problem(path, line, f"cannot parse this file: {e}"))
         return result
-    ids, excluded_by = _read_marks(_pytestmark(tree.body))
-    _walk_python(path, tree.body, "", ids, excluded_by, result.tests)
+    ids, excluded_by = _read_marks(path, _pytestmark(tree.body), result.errors)
+    _walk_python(path, tree.body, "", ids, excluded_by, result)
     return result
+
 
 # Rust and JS/TS
 #
 # These tests are tagged with a comment directly above them. The standard library
 # can't parse either language, so the scan works line by line: only comments, more
 # tags, and (in Rust) attributes may sit between a tag and its test.
+
 
 JS_GLOBS = ("*.js", "*.jsx", "*.mjs", "*.cjs", "*.ts", "*.tsx", "*.mts", "*.cts")
 
@@ -178,10 +202,6 @@ _JS_EXCLUDING_MODS = ("skip", "todo", "fails", "skipIf", "runIf")
 # Modifiers that take their own arguments before the title: it.each([...])("title")
 _JS_CALL_MODS = ("each", "for", "skipIf", "runIf")
 _JS_STRING_RE = re.compile(r"\s*(?P<q>['\"`])(?P<s>(?:\\.|(?!(?P=q)).)*)(?P=q)", re.S)
-
-
-def _comment_ids(text: str) -> list[str]:
-    return [value for value in re.split(r"[\s,]+", text) if ID_RE.fullmatch(value)]
 
 
 def _skip_balanced(text: str, start: int) -> int | None:
@@ -235,66 +255,96 @@ def _read_rust_attribute(lines: list[str], start: int) -> tuple[str, int]:
     return " ".join(parts), i
 
 
+# the test's name, its line index, and the skip or similar marker that excludes it, if any.
+FoundTest = tuple[str | None, int, str | None]
+
+
+def _rust_test_below(lines: list[str], tag_idx: int) -> FoundTest:
+    attributes = []
+    # Attributes may also come before the tag, as in #[test] then the tag.
+    # Only one-line attributes are read in this direction.
+    i = tag_idx - 1
+    while i >= 0 and (lines[i].lstrip().startswith("#[") or _COMMENT_RE.match(lines[i])):
+        if lines[i].lstrip().startswith("#["):
+            attributes.append(lines[i].strip())
+        i -= 1
+    i = tag_idx + 1
+    while i < len(lines):
+        if lines[i].lstrip().startswith("#"):
+            attribute, i = _read_rust_attribute(lines, i)
+            attributes.append(attribute)
+        elif _COMMENT_RE.match(lines[i]):
+            i += 1
+        else:
+            break
+    # #[ignore] excludes the tag even above a test the scan doesn't recognize.
+    excluded_by = "ignore" if any(_RUST_IGNORE_RE.match(a) for a in attributes) else None
+    fn = _RUST_FN_RE.match(lines[i]) if i < len(lines) else None
+    if fn is None or not any(_RUST_TEST_RE.match(a) for a in attributes):
+        return None, tag_idx, excluded_by
+    return fn["name"], i, excluded_by
+
+
+def _js_test_below(lines: list[str], tag_idx: int) -> FoundTest:
+    i = tag_idx + 1
+    while i < len(lines) and _COMMENT_RE.match(lines[i]):
+        i += 1
+    call = _JS_TEST_RE.match(lines[i]) if i < len(lines) else None
+    if call is None:
+        return None, tag_idx, None
+    mods = [m.strip() for m in call["mods"].split(".") if m.strip()]
+    # Prettier may wrap the title onto the next line, and an it.each table can run
+    # for dozens of lines before it.
+    following = "\n".join([lines[i][call.end() :], *lines[i + 1 :]])
+    name = _js_title(following, mods) or f"{call['fn']} at line {i + 1}"
+    if call["fn"].startswith("x"):
+        excluded_by = call["fn"]
+    else:
+        excluded_by = next((m for m in mods if m in _JS_EXCLUDING_MODS), None)
+    return name, i, excluded_by
+
+
 def scan_comment_tags(path: str, text: str) -> Scan:
-    rust = path.endswith(".rs")
+    test_below = _rust_test_below if path.endswith(".rs") else _js_test_below
     lines = text.splitlines()
     result = Scan()
-    i = 0
-    while i < len(lines):
-        match = _COMMENT_TAG_RE.match(lines[i])
-        i += 1
-        if not match:
-            continue
-        ids = _comment_ids(match["ids"])
-        attributes = []
-        if rust:
-            # Attributes may also come before the tag, as in #[test] then the tag.
-            # Only one-line attributes are read in this direction.
-            j = i - 2
-            while j >= 0 and (
-                lines[j].lstrip().startswith("#[") or _COMMENT_RE.match(lines[j])
-            ):
-                if lines[j].lstrip().startswith("#["):
-                    attributes.append(lines[j].strip())
-                j -= 1
-        while i < len(lines):
-            more = _COMMENT_TAG_RE.match(lines[i])
-            if more:
-                ids += _comment_ids(more["ids"])
-                i += 1
-            elif rust and lines[i].lstrip().startswith("#"):
-                attribute, i = _read_rust_attribute(lines, i)
-                attributes.append(attribute)
-            elif _COMMENT_RE.match(lines[i]):
-                i += 1
-            else:
-                break
-        if i == len(lines):
-            break
+    for i, line in enumerate(lines):
 
-        test = None
-        excluded_by = None
-        if rust:
-            fn = _RUST_FN_RE.match(lines[i])
-            if fn and any(_RUST_TEST_RE.match(a) for a in attributes):
-                test = fn["name"]
-                if any(_RUST_IGNORE_RE.match(a) for a in attributes):
-                    excluded_by = "ignore"
-        else:
-            call = _JS_TEST_RE.match(lines[i])
-            if call:
-                mods = [m.strip() for m in call["mods"].split(".") if m.strip()]
-                # Prettier may wrap the title onto the next line, and an it.each
-                # table can run for dozens of lines before it.
-                following = "\n".join([lines[i][call.end() :], *lines[i + 1 :]])
-                test = _js_title(following, mods) or f"{call['fn']} at line {i + 1}"
-                if call["fn"].startswith("x"):
-                    excluded_by = call["fn"]
-                else:
-                    excluded_by = next((m for m in mods if m in _JS_EXCLUDING_MODS), None)
-        if test:
-            for mitigation in dict.fromkeys(ids):
-                result.tests.append(TaggedTest(mitigation, path, test, i + 1, excluded_by))
+        # Find a tag
+        tag = _COMMENT_TAG_RE.match(line)
+        if not tag:
+            continue
+
+        # Sanity check the tag
+        values = [value for value in re.split(r"[\s,]+", tag["ids"]) if value]
+        ids = [value for value in values if ID_RE.fullmatch(value)]
+        if not values:
+            result.errors.append(Problem(path, i + 1, f"this {TAG}: tag has no mitigation IDs"))
+        if len(ids) < len(values):
+            bad = ", ".join(value for value in values if value not in ids)
+            result.errors.append(
+                Problem(path, i + 1, f"not a mitigation ID (like MITIG1) in this {TAG}: tag: {bad}")
+            )
+
+        # Find the test it tags
+        name, index, excluded_by = test_below(lines, i)
+        if name is None:
+            # The tag still counts, but add a warning about not finding a test
+            name = f"tag at line {i + 1}"
+            result.warnings.append(
+                Problem(
+                    path,
+                    i + 1,
+                    f"no recognized test directly below this {TAG}: tag (a #[test]-style "
+                    f'fn, or an it, test, describe, or suite call), so it counts as "{name}"',
+                )
+            )
+
+        for mitigation in ids:
+            result.tests.append(TaggedTest(mitigation, path, name, index + 1, excluded_by))
+
+    # Drop repeats, such as the same ID tagged twice above one test.
+    result.tests = list(dict.fromkeys(result.tests))
     return result
 
 
@@ -359,7 +409,10 @@ def scan_commit(repo: str, rev: str) -> Scan:
         scan.errors += found.errors
     for path in _grep_files(repo, commit, f"{TAG}:", ["*.rs", *JS_GLOBS]):
         source = _git(repo, "cat-file", "blob", f"{commit}:{path}")
-        scan.tests += scan_comment_tags(path, source.decode("utf-8", errors="replace")).tests
+        found = scan_comment_tags(path, source.decode("utf-8", errors="replace"))
+        scan.tests += found.tests
+        scan.errors += found.errors
+        scan.warnings += found.warnings
     return scan
 
 
@@ -469,8 +522,8 @@ def render_summary(
     lines = ["## Threat-model mitigation tests", ""]
     if errors:
         lines += [
-            ("**Result: error.** The scan could not read every tagged file, so it can't "
-            "tell whether a mitigation lost its tests."),
+            ("**Result: error.** The scan couldn't read every tagged file or tag, so it "
+            "can't tell whether a mitigation lost its tests."),
             "",
             *_table(
                 ["File", "Line", "Problem"],
@@ -494,8 +547,7 @@ def render_summary(
         ]
         if base.errors:
             lines += [
-                (f"{len(base.errors)} tagged files at base couldn't be parsed, so their "
-                "tests weren't compared. The warnings name them."),
+                (f"The scan hit {len(base.errors)} problems at base, so some tests weren't compared."),
                 "",
             ]
     lines += [
@@ -570,8 +622,8 @@ def scan_json(scan: Scan, repo_name: str, server_url: str) -> dict:
 def main(argv: list[str] | None = None) -> int:
     """Scan HEAD (and --base, if given), compare them, and report.
 
-    Returns 1 if a tagged file at head couldn't be parsed, the exceptions file is
-    malformed, or a mitigation lost its last covered test without an exception.
+    Returns 1 if a tagged file or tag at head couldn't be read, the exceptions file
+    is malformed, or a mitigation lost its last covered test without an exception.
     Otherwise returns 0.
     """
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -617,7 +669,7 @@ def main(argv: list[str] | None = None) -> int:
             json.dump(scan_json(head, args.repo_name, server_url), f, indent=2)
             f.write("\n")
 
-    # If a tagged file at head has a syntax error, its tags are missing from the
+    # If a tagged file or tag at head can't be read, its tags are missing from the
     # counts, and comparing would report false losses. Report the error instead.
     failing = compare(base, head, exceptions) if base and not errors else []
 
@@ -625,6 +677,8 @@ def main(argv: list[str] | None = None) -> int:
     # Lost mitigations have no single line to point at, so they're named in a title.
     for problem in errors:
         print(annotation("error", problem.message, file=problem.path, line=problem.line))
+    for problem in head.warnings:
+        print(annotation("warning", problem.message, file=problem.path, line=problem.line))
     for problem in base.errors if base else []:
         print(
             annotation(
