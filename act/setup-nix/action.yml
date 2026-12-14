@@ -11,7 +11,7 @@ inputs:
       Nix version; one listed in nix-archives.sha256, or any other with
       nix-sha256.
     required: false
-    default: '2.34.7'
+    default: '2.34.9'
 
   nix-sha256:
     description: SHA-256 of the Nix tarball for the runner platform (overrides built-ins)
