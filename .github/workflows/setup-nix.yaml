@@ -35,7 +35,7 @@ on:
       # step with it: a composite given '' doesn't fall back to its own.
       nix-version:
         type: string
-        default: '2.34.7'
+        default: '2.34.9'
       nix-sha256:
         type: string
         default: ''

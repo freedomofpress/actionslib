@@ -11,7 +11,7 @@ inputs:
       Nix version; one listed in nix-archives.sha256, or any other with
       nix-sha256.
     required: false
-    default: '2.34.7'
+    default: '2.34.9'
 
   nix-sha256:
     description: SHA-256 of the Nix tarball for the runner platform (overrides built-ins)
@@ -82,7 +82,7 @@ runs:
     run: "$GITHUB_ACTION_PATH/fetch-nix.sh"
 
   - name: Install Nix
-    uses: nixbuild/nix-quick-install-action@9f63be77f412a248c9d9a65a4c82cf066cdf8f0c # v35
+    uses: nixbuild/nix-quick-install-action@e0ea8f6061c766e5c1d927cea8be769a1c5108a9 # v36
     with:
       nix_version: ${{ inputs.nix-version }}
       nix_archives_url: ${{ steps.fetch.outputs.archives-url }}
