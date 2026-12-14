@@ -4,18 +4,29 @@
 # this script once upstream verifies archives itself.
 #
 # Usage:
-#   fetch-nix.sh               # CI: emit archives-url for nix_archives_url
-#   fetch-nix.sh update <tag>  # regenerate digests after bumping the pin
+#   fetch-nix.sh update <tag>  # regenerate digests for a new pin, e.g. v36
+#   fetch-nix.sh               # CI only: fetch and verify, emit archives-url;
+#                              # needs NIX_VERSION, RUNNER_TEMP, GITHUB_OUTPUT
 set -euo pipefail
 
 repo=nixbuild/nix-quick-install-action
 sums="${BASH_SOURCE[0]%/*}/nix-archives.sha256"
 
+# Print the Usage block above, then exit with status $1.
+usage() {
+  sed -n '/^# Usage:/,/^[^#]/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" >&2
+  exit "$1"
+}
+
 update() {
-  local tag="${1:?usage: $0 update <tag>}" digests
+  local tag="$1" digests
+  [[ -n "$tag" ]] || usage 2
   digests="$(curl -fsS "https://api.github.com/repos/$repo/releases/tags/$tag" \
     | jq -r '.assets[] | select(.digest) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' \
-    | sort -k2)"
+    | sort -k2)" || {
+    echo "can't read release '$tag' of $repo; tags look like v36" >&2
+    exit 1
+  }
   if [[ -z "$digests" ]]; then
     echo "$tag publishes no asset digests" >&2
     exit 1
@@ -34,8 +45,10 @@ platform() {
 }
 
 fetch() {
-  : "${NIX_VERSION:?}" "${RUNNER_TEMP:?}" "${GITHUB_OUTPUT:?}"
-  local release name digest dir
+  local v release name digest dir
+  for v in NIX_VERSION RUNNER_TEMP GITHUB_OUTPUT; do
+    [[ -n "${!v:-}" ]] || { echo "$v is unset; fetch runs in CI" >&2; usage 2; }
+  done
   release="$(sed -n 's/^# release: //p' "$sums")"
   name="nix-$NIX_VERSION-$(platform).tar.zstd"
   digest="${NIX_SHA256:-$(awk -v n="$name" '$2 == n { print $1 }' "$sums")}"
@@ -54,5 +67,7 @@ fetch() {
 
 case "${1:-}" in
   update) update "${2:-}" ;;
-  *) fetch ;;
+  '') fetch ;;
+  -h | --help) usage 0 2>&1 ;;
+  *) usage 2 ;;
 esac
