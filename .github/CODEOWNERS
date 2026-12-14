@@ -1,2 +1,15 @@
-# Infra
-*   @mig5 @soleilera @enpaul @conorsch
+# Default (and global) ownership
+*  @freedomofpress/fpf-infra @freedomofpress/ops-infra-contractors
+
+# Supplementary codeowners for specific workflows and composite actions.
+# Used to both document maintenance responsibilities and enable parallel
+# development cycles
+
+/.github/workflows/publish-r2.yaml        @freedomofpress/dangerzone-maintainers @freedomofpress/securedrop-maintainers
+/.github/workflows/_test_publish_r2.yaml  @freedomofpress/dangerzone-maintainers @freedomofpress/securedrop-maintainers
+
+/.github/workflows/oci-build.yaml  @freedomofpress/fpf-web-developers
+
+/act/poetry/                              @freedomofpress/fpf-web-developers
+/act/determine-latest-git-tag/            @freedomofpress/fpf-web-developers
+/.github/workflows/_test_act_poetry.yaml  @freedomofpress/fpf-web-developers
