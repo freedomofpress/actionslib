@@ -8,8 +8,8 @@
 /.github/workflows/publish-r2.yaml        @freedomofpress/dangerzone-maintainers @freedomofpress/securedrop-maintainers
 /.github/workflows/_test_publish_r2.yaml  @freedomofpress/dangerzone-maintainers @freedomofpress/securedrop-maintainers
 
-/.github/workflows/oci-build.yaml  @freedomofpress/fpf-web-developers
+/.github/workflows/oci-build.yaml  @freedomofpress/fpf-web-developers @freedomofpress/fpf-infra @freedomofpress/ops-infra-contractors
 
-/act/poetry/                              @freedomofpress/fpf-web-developers
-/act/determine-latest-git-tag/            @freedomofpress/fpf-web-developers
-/.github/workflows/_test_act_poetry.yaml  @freedomofpress/fpf-web-developers
+/act/poetry/                              @freedomofpress/fpf-web-developers @freedomofpress/fpf-infra	@freedomofpress/ops-infra-contractors
+/act/determine-latest-git-tag/            @freedomofpress/fpf-web-developers @freedomofpress/fpf-infra	@freedomofpress/ops-infra-contractors
+/.github/workflows/_test_act_poetry.yaml  @freedomofpress/fpf-web-developers @freedomofpress/fpf-infra	@freedomofpress/ops-infra-contractors
